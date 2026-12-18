@@ -44,3 +44,8 @@ node_modules/
 *password*
 *token*
 *api*key*
+
+# Clear Air Window
+ml/data/
+ml/models/*.txt
+.env

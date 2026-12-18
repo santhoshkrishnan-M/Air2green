@@ -118,3 +118,150 @@ Outputs:
     Value: !Ref WebBucket
   AlertTopicArn:
     Value: !Ref AlertTopic
+  PracticeApiUrl:
+    Value: !Sub "https://${PracticeHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  PracticeTableName:
+    Value: !Ref PracticeTable
+
+  # ---- Clear Air Window (AWS Winter Hackathon) ------------------------------
+  PracticeTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: air2green-practice
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  PracticeHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowMethods: ["GET", "POST", "DELETE", "OPTIONS"]
+        AllowHeaders: ["Content-Type"]
+
+  PracticeApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: practice_lambda/Dockerfile
+      DockerContext: .
+      DockerTag: practice-latest
+    Properties:
+      PackageType: Image
+      Tracing: PassThrough
+      MemorySize: 512
+      Timeout: 60
+      Environment:
+        Variables:
+          A2G_PRACTICE_TABLE: !Ref PracticeTable
+          SNS_TOPIC_ARN: !Ref AlertTopic
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PracticeTable
+      Events:
+        Stations:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PracticeHttpApi
+            Path: /stations
+            Method: GET
+        GroundsGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PracticeHttpApi
+            Path: /grounds
+            Method: GET
+        GroundsPost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PracticeHttpApi
+            Path: /grounds
+            Method: POST
+        GroundsDelete:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PracticeHttpApi
+            Path: /grounds
+            Method: DELETE
+        Practice:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PracticeHttpApi
+            Path: /practice
+            Method: GET
+        Accuracy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PracticeHttpApi
+            Path: /accuracy
+            Method: GET
+        Heatmap:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PracticeHttpApi
+            Path: /heatmap
+            Method: GET
+
+  PracticeIngestFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: practice_lambda/Dockerfile
+      DockerContext: .
+      DockerTag: practice-latest
+    Properties:
+      PackageType: Image
+      ImageConfig:
+        Command: ["handlers.ingest_handler"]
+      Tracing: PassThrough
+      MemorySize: 512
+      Timeout: 300
+      Environment:
+        Variables:
+          A2G_PRACTICE_TABLE: !Ref PracticeTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PracticeTable
+      Events:
+        HourlyIngest:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 hour)
+
+  PracticeEveningAlertFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: practice_lambda/Dockerfile
+      DockerContext: .
+      DockerTag: practice-latest
+    Properties:
+      PackageType: Image
+      ImageConfig:
+        Command: ["handlers.evening_alert_handler"]
+      Tracing: PassThrough
+      MemorySize: 512
+      Timeout: 60
+      Environment:
+        Variables:
+          A2G_PRACTICE_TABLE: !Ref PracticeTable
+          SNS_TOPIC_ARN: !Ref AlertTopic
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref PracticeTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertTopic.TopicName
+      Events:
+        EveningAlertIST:
+          Type: Schedule
+          Properties:
+            Schedule: cron(30 14 * * ? *)

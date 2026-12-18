@@ -177,8 +177,10 @@ def build_model():
 
 
 def build_agent(callback_handler="default"):
+    from agent.practice_tool import get_practice_plan
+    tools = [*TOOLS, get_practice_plan]
     kw = {} if callback_handler == "default" else {"callback_handler": callback_handler}
-    return Agent(model=build_model(), system_prompt=SYSTEM_PROMPT, tools=TOOLS, **kw)
+    return Agent(model=build_model(), system_prompt=SYSTEM_PROMPT, tools=tools, **kw)
 
 
 def ask(prompt: str) -> str:
