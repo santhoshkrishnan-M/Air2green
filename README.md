@@ -389,3 +389,33 @@ Tests replace the network with synthetic responses shaped like Open-Meteo and Ov
 **Licence:** _add a licence for this project (for example MIT) before publishing the repository._
 
 > AIR2GREEN gives guidance from model data. It is not medical advice.
+
+
+---
+
+## Built during the AWS Winter Hackathon (17–20 Dec 2026): Clear Air Window
+
+### What is new vs. what existed before
+- **Existing AIR2GREEN (untouched)**: World/Country/City CAMS + Weather views, CPCB/EPA scales, Overpass site & road-exposure queries, Green Gap planting plans, hourly SNS monitor, Strands agent (`agent/agent.py`), and `tests/test_backend.py`.
+- **New Clear Air Window**:
+  - **ML (`ml/`, `air2green/ml_features.py`, `air2green/forecast_ml.py`)**: LightGBM quantile regression (q10/q50/q90) with `pred_contrib=True` explanations, trained on OpenAQ v3 Delhi station history + Open-Meteo CAMS/weather.
+  - **Core (`air2green/stations.py`, `sensor_checks.py`, `grounds.py`, `practice.py`, `practice_config.py`)**: Sensor flatline/spike/impossible checks, distance+age station weighting, 15 km / 6 h CAMS fallback, confidence scoring, session thresholds, fog warnings.
+  - **Tier A/B/C (`practice_dose.py`, `practice_indoor.py`, `practice_green.py`, `practice_cup.py`)**: Session smog dose meter, Overpass indoor fallback, long-term ground greening plan, Winter Cup scheduler.
+  - **AWS Backend (`practice_lambda/`, `template.yaml`)**: Container-image Lambda (`PracticeApiFunction`, `PracticeIngestFunction`, `PracticeEveningAlertFunction`), `PracticeHttpApi`, on-demand `PracticeTable` (DynamoDB, 14-day TTL), 20:00 IST SNS alert.
+  - **Web (`web/practice.js`, `practice.css`, `practice_heatmap.js`, `practice_i18n.js`)**: "Plan practice ❄️" view, 24h strips, `.ics` export, English/हिन्दी toggle.
+
+### Architecture
+```mermaid
+flowchart LR
+  Web["web/practice.js"] --> Api["PracticeHttpApi"]
+  Api --> Lambda["PracticeApiFunction (LightGBM Container)"]
+  Lambda --> DDB["DynamoDB PracticeTable (14d TTL)"]
+  Lambda --> OpenAQ["OpenAQ v3 + Open-Meteo"]
+  Ingest["Hourly Ingest Lambda"] --> DDB
+  Alert["20:00 IST Alert Lambda"] --> SNS["Existing AlertTopic"]
+```
+
+### Free-Tier & Teardown
+- Uses only AWS Free Tier / on-demand resources (Lambda <= 512 MB, DynamoDB on-demand with 14-day TTL, HttpApi, EventBridge hourly/daily schedules).
+- Set AWS Budgets alerts at **$1** and **$5** plus Free Tier usage alerts in AWS Billing.
+- Teardown: `sam delete` removes all deployed stacks and resources.
