@@ -83,44 +83,97 @@
     };
 
     const resEl = document.getElementById("p-results");
+    let data = null;
     if (!PRACTICE_API) {
-      resEl.innerHTML = `
-        <div class="practice-headline">Demo preview: ${grounds[0].name}, 06:00-08:00, PM2.5 ~75 ug/m3 (high confidence) — Outdoor OK</div>
-        <p style="margin:0.5rem 0;font-size:0.9rem">Set <code>window.A2G_PRACTICE_API</code> to your deployed PracticeHttpApi URL to load live station-corrected forecasts.</p>
-        <div class="practice-actions">
-          <button type="button" id="p-cal-btn">${t.addCal}</button>
-          <button type="button" id="p-wa-btn">${t.copyWa}</button>
-        </div>
-      `;
-      document.getElementById("p-cal-btn").onclick = () => downloadIcs("Cricket Practice (Clear Air Window)", "2026-12-19T06:00:00", "2026-12-19T08:00:00");
-      document.getElementById("p-wa-btn").onclick = () => navigator.clipboard && navigator.clipboard.writeText(`Clear Air Window: ${grounds[0].name}, 06:00-08:00`);
-      return;
+      // Live browser fallback using Open-Meteo CAMS + Weather directly
+      try {
+        const thresholds = { match: 60, drills: 75, nets: 90 };
+        const maxPm = (thresholds[session] || 90) * (sensitive ? 0.75 : 1.0);
+        const groundResults = await Promise.all(grounds.map(async (g) => {
+          const aqUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${g.lat}&longitude=${g.lon}&hourly=pm2_5&forecast_days=2&timezone=auto`;
+          const wxUrl = `https://api.open-meteo.com/v1/forecast?latitude=${g.lat}&longitude=${g.lon}&hourly=visibility,wind_speed_10m&forecast_days=2&timezone=auto`;
+          const [aq, wx] = await Promise.all([fetch(aqUrl).then((r) => r.json()), fetch(wxUrl).then((r) => r.json())]);
+          const times = (aq.hourly && aq.hourly.time) || [];
+          const pm = (aq.hourly && aq.hourly.pm2_5) || [];
+          const vis = (wx.hourly && wx.hourly.visibility) || [];
+          const hourly = times.slice(0, 24).map((tm, i) => ({
+            time: tm,
+            q50: Math.round((pm[i] || 0) * 10) / 10,
+            q10: Math.round((pm[i] || 0) * 7.5) / 10,
+            q90: Math.round((pm[i] || 0) * 12.5) / 10,
+            visibility: vis[i] ?? 5000,
+          }));
+          const day = hourly.filter((h) => { const hr = parseInt(h.time.slice(11, 13), 10); return hr >= 5 && hr <= 19; });
+          const slots = day.length >= 2 ? day : hourly;
+          let best = { start: slots[0].time, end: slots[1].time, mean_pm25: Math.round((slots[0].q50 + slots[1].q50) / 2), fog_warning: false };
+          for (let i = 0; i < slots.length - 1; i++) {
+            const m = Math.round(((slots[i].q50 + slots[i + 1].q50) / 2) * 10) / 10;
+            if (m < best.mean_pm25) {
+              best = {
+                start: slots[i].time,
+                end: slots[i + 1].time,
+                mean_pm25: m,
+                fog_warning: (slots[i].visibility < 1000 || slots[i + 1].visibility < 1000),
+              };
+            }
+          }
+          best.action = best.mean_pm25 <= maxPm ? "Outdoor OK" : "Move indoors";
+          best.why = "Live Open-Meteo CAMS forecast (deploy PracticeHttpApi for station-corrected ML).";
+          return {
+            ground: g,
+            confidence: "Low",
+            confidence_reason: "CAMS live fallback (no station-corrected API URL configured)",
+            hourly,
+            best_window: best,
+          };
+        }));
+        groundResults.sort((a, b) => a.best_window.mean_pm25 - b.best_window.mean_pm25);
+        const top = groundResults[0];
+        data = {
+          headline: `${top.ground.name}, ${top.best_window.start.slice(11, 16)}-${top.best_window.end.slice(11, 16)}, PM2.5 ~${top.best_window.mean_pm25} ug/m3 — ${top.best_window.action}`,
+          grounds: groundResults,
+        };
+      } catch (err) {
+        resEl.textContent = `Could not load live Open-Meteo data: ${err.message}`;
+        return;
+      }
+    } else {
+      try {
+        const r = await fetch(`${PRACTICE_API}/practice?session=${session}&sensitive=${sensitive}`);
+        data = await r.json();
+      } catch (err) {
+        resEl.textContent = `Could not load practice plan: ${err.message}`;
+        return;
+      }
     }
 
-    try {
-      const r = await fetch(`${PRACTICE_API}/practice?session=${session}&sensitive=${sensitive}`);
-      const data = await r.json();
-      let html = `<div class="practice-headline">${data.headline}</div>`;
-      for (const g of data.grounds || []) {
-        const bw = g.best_window;
-        const confCls = g.confidence === "High" ? "badge-high" : g.confidence === "Medium" ? "badge-medium" : "badge-low";
-        html += `
-          <div style="margin-top:1rem;padding-top:0.75rem;border-top:1px solid var(--border,#e2e8f0)">
-            <strong>${g.ground.name}</strong>
-            <span class="badge-conf ${confCls}">${g.confidence} confidence</span>
-            <span style="font-size:0.85rem;opacity:0.8">(${g.confidence_reason})</span>
-            <div class="practice-strip">
-              ${(g.hourly || []).slice(0, 24).map((h) => `<div class="practice-slot" style="background:${bandColor(h.q50)}" title="${h.time}: ${h.q50} (${h.q10}-${h.q90})">${Math.round(h.q50)}</div>`).join("")}
-            </div>
-            <div style="font-size:0.9rem">Best slot: <strong>${bw.start.slice(11, 16)}-${bw.end.slice(11, 16)}</strong> · ${bw.action} · ${bw.why}</div>
-            ${bw.fog_warning ? `<div style="color:#b45309;font-size:0.85rem">⚠️ Fog warning: low visibility in early slots.</div>` : ""}
+    let html = `<div class="practice-headline">${data.headline}</div>`;
+    for (const g of data.grounds || []) {
+      const bw = g.best_window;
+      const confCls = g.confidence === "High" ? "badge-high" : g.confidence === "Medium" ? "badge-medium" : "badge-low";
+      html += `
+        <div style="margin-top:1rem;padding-top:0.75rem;border-top:1px solid var(--line)">
+          <strong>${g.ground.name}</strong>
+          <span class="badge-conf ${confCls}">${g.confidence} confidence</span>
+          <span style="font-size:0.85rem;color:var(--muted)">(${g.confidence_reason})</span>
+          <div class="practice-strip">
+            ${(g.hourly || []).slice(0, 24).map((h) => `<div class="practice-slot" style="background:${bandColor(h.q50)}" title="${h.time}: ${h.q50} (${h.q10}-${h.q90})">${Math.round(h.q50)}</div>`).join("")}
           </div>
-        `;
-      }
-      resEl.innerHTML = html;
-    } catch (err) {
-      resEl.textContent = `Could not load practice plan: ${err.message}`;
+          <div style="font-size:0.9rem">Best slot: <strong>${bw.start.slice(11, 16)}-${bw.end.slice(11, 16)}</strong> · ${bw.action} · ${bw.why}</div>
+          ${bw.fog_warning ? `<div style="color:var(--rust);font-size:0.85rem">⚠️ Fog warning: low visibility in early slots.</div>` : ""}
+        </div>
+      `;
     }
+    html += `
+      <div class="practice-actions">
+        <button type="button" id="p-cal-btn">${t.addCal}</button>
+        <button type="button" id="p-wa-btn">${t.copyWa}</button>
+      </div>
+    `;
+    resEl.innerHTML = html;
+    const topBw = data.grounds[0].best_window;
+    document.getElementById("p-cal-btn").onclick = () => downloadIcs("Cricket Practice (Clear Air Window)", topBw.start, topBw.end);
+    document.getElementById("p-wa-btn").onclick = () => navigator.clipboard && navigator.clipboard.writeText(`Clear Air Window: ${data.headline}`);
   }
 
   window.openPracticeView = function () {
